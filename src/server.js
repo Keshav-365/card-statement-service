@@ -25,6 +25,9 @@ function checkAllowed(p) {
   return full;
 }
 
+const cleanPath = (p) => checkAllowed(p.trim().replace(/^"|"$/g, ''));
+const cacheKey = (folder, accountFolder) => `${folder}|${accountFolder ?? ''}`.toLowerCase();
+
 export function buildServer(opts = {}) {
   const app = Fastify({ logger: opts.logger ?? { level: 'info' } });
   const running = new Set(); // folders currently being processed
@@ -73,6 +76,7 @@ export function buildServer(opts = {}) {
         required: ['folder'],
         properties: {
           folder: { type: 'string', minLength: 1 },
+          accountFolder: { type: 'string' },
           password: { type: 'string' },
           moveFiles: { type: 'boolean', default: true },
           financialYear: { type: 'boolean', default: false },
@@ -81,7 +85,8 @@ export function buildServer(opts = {}) {
     },
     // ?stream=1 -> NDJSON stream of {type:'progress'|'log'|'result'|'error'} lines for live progress in the UI
   }, async (req, reply) => {
-    const folder = checkAllowed(req.body.folder.trim().replace(/^"|"$/g, ''));
+    const folder = cleanPath(req.body.folder);
+    const accountFolder = req.body.accountFolder?.trim() ? cleanPath(req.body.accountFolder) : undefined;
     const key = folder.toLowerCase();
     if (running.has(key)) return reply.code(409).send({ error: 'This folder is already being processed.' });
     const stream = req.query?.stream === '1';
@@ -93,11 +98,11 @@ export function buildServer(opts = {}) {
       reply.raw.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-cache' });
     }
     try {
-      const res = await processFolder({ ...req.body, folder },
+      const res = await processFolder({ ...req.body, folder, accountFolder },
         (m) => { log.push(m); req.log.debug(m); send({ type: 'log', message: m }); },
         (done, total, file) => send({ type: 'progress', done, total, file }));
       const dto = { ...toDto(res), log };
-      cache.set(key, dto);
+      cache.set(cacheKey(folder, accountFolder), dto);
       if (!stream) return dto;
       send({ type: 'result', data: dto });
     } catch (e) {
@@ -112,12 +117,13 @@ export function buildServer(opts = {}) {
 
   // Data for the dashboard: last processed result for this folder, or a read-only scan (nothing moved, no Excel written).
   app.get('/api/data', {
-    schema: { querystring: { type: 'object', required: ['folder'], properties: { folder: { type: 'string' }, refresh: { type: 'string' } } } },
+    schema: { querystring: { type: 'object', required: ['folder'], properties: { folder: { type: 'string' }, accountFolder: { type: 'string' }, refresh: { type: 'string' } } } },
   }, async (req) => {
-    const folder = checkAllowed(req.query.folder.trim());
-    const key = folder.toLowerCase();
+    const folder = cleanPath(req.query.folder);
+    const accountFolder = req.query.accountFolder?.trim() ? cleanPath(req.query.accountFolder) : undefined;
+    const key = cacheKey(folder, accountFolder);
     if (req.query.refresh !== '1' && cache.has(key)) return cache.get(key);
-    const res = await processFolder({ folder, moveFiles: false, writeWorkbook: false });
+    const res = await processFolder({ folder, accountFolder, moveFiles: false, writeWorkbook: false });
     const dto = { ...toDto(res), log: [] };
     cache.set(key, dto);
     return dto;

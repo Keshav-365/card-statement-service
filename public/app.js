@@ -27,9 +27,48 @@ $('themeBtn').onclick = () => {
 };
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => state.data && renderDashboard());
 
+/* ---------------- motion ---------------- */
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const shownValues = new Map(); // tile -> number on screen, so a filter change counts from the old value to the new one
+/** Renders tiles as [label, number, sub, format]; numbers run to their new value. The final text is in the HTML from the start. */
+function renderTiles(box, tiles) {
+  box.dataset.n = tiles.length; // the dashboard layout depends on it
+  box.innerHTML = tiles.map(([label, n, sub, fmt = String]) =>
+    `<div class="tile"><div class="label">${esc(label)}</div><div class="value">${esc(fmt(n))}</div>${sub ? `<div class="sub">${esc(sub)}</div>` : ''}</div>`).join('');
+  box.querySelectorAll('.value').forEach((el, i) => {
+    const [label, to, , fmt = String] = tiles[i];
+    const key = box.id + label, from = shownValues.get(key) ?? 0;
+    shownValues.set(key, to);
+    if (calm.matches || from === to) return;
+    const t0 = performance.now();
+    let done = false;
+    // browsers pause frames in covered windows: the timer guarantees the exact amount is what stays on screen
+    setTimeout(() => { done = true; el.textContent = fmt(to); }, 750);
+    const step = (t) => {
+      if (done) return;
+      const p = Math.min(1, Math.max(0, t - t0) / 700);
+      el.textContent = fmt(p === 1 ? to : Math.round(from + (to - from) * (1 - (1 - p) ** 4)));
+      if (p < 1 && el.isConnected) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  });
+}
+
 /* ---------------- tabs ---------------- */
+function moveTabMark() {
+  const b = document.querySelector('.tabs button.active'), m = document.querySelector('.tab-mark');
+  m.style.width = b.offsetWidth + 'px'; m.style.height = b.offsetHeight + 'px';
+  m.style.transform = `translate(${b.offsetLeft}px, ${b.offsetTop}px)`;
+}
+new ResizeObserver(moveTabMark).observe(document.querySelector('.tabs'));
 function showTab(name) {
-  document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
+  document.querySelectorAll('.tabs button').forEach((b) => {
+    const on = b.dataset.tab === name;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', on);
+    if (on) { $('pageTitle').textContent = b.textContent.trim(); b.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
+  });
+  moveTabMark();
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.id === 'tab-' + name));
   store.set('tab', name);
   if (name === 'dashboard' && state.data) renderDashboard(); // charts need a visible canvas to size
@@ -55,6 +94,7 @@ $('dirs').onclick = (e) => { const p = e.target.closest('[data-p]')?.dataset.p; 
 let pickInto = 'folder'; // which input the folder dialog fills
 async function openPicker(inputId) { pickInto = inputId; await browse($(inputId).value.trim()); $('dlg').showModal(); }
 $('browse').onclick = () => openPicker('folder');
+$('acBrowse').onclick = () => openPicker('accountFolder');
 $('up').onclick = () => browse(cur.parent || '');
 $('cancel').onclick = () => $('dlg').close();
 $('choose').onclick = () => { $(pickInto).value = cur.path; $(pickInto).dispatchEvent(new Event('change')); $('dlg').close(); };
@@ -64,7 +104,7 @@ function msg(text, kind) {
   $('msg').innerHTML = text ? `<div class="msg ${kind}"><span>${kind === 'err' ? '⚠' : '✓'}</span><span>${esc(text)}</span></div>` : '';
 }
 function busy(on, label) {
-  $('run').disabled = $('loadBtn').disabled = $('browse').disabled = on;
+  $('run').disabled = $('loadBtn').disabled = $('browse').disabled = $('acBrowse').disabled = on;
   $('run').innerHTML = on && label === 'run' ? '<span class="spin"></span> Processing…' : 'Organize &amp; Create Excel';
   $('loadBtn').innerHTML = on && label === 'load' ? '<span class="spin"></span> Loading…' : 'Load data';
 }
@@ -78,6 +118,7 @@ $('run').onclick = async () => {
   const logLines = [];
   try {
     const body = { folder, moveFiles: $('move').checked, financialYear: $('fy').value === '1' };
+    if ($('accountFolder').value.trim()) body.accountFolder = $('accountFolder').value.trim();
     if ($('password').value) body.password = $('password').value;
     const r = await fetch('/api/process?stream=1', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
@@ -115,9 +156,10 @@ $('run').onclick = async () => {
 $('toDash').onclick = () => showTab('dashboard');
 
 async function loadData(folder, refresh) {
+  const accountFolder = $('accountFolder').value.trim();
   busy(true, 'load'); msg('', '');
   try {
-    const r = await fetch(`/api/data?folder=${encodeURIComponent(folder)}${refresh ? '&refresh=1' : ''}`);
+    const r = await fetch(`/api/data?folder=${encodeURIComponent(folder)}${accountFolder ? '&accountFolder=' + encodeURIComponent(accountFolder) : ''}${refresh ? '&refresh=1' : ''}`);
     const d = await r.json();
     if (!r.ok) throw new Error(d.error);
     setData(d, folder);
@@ -135,6 +177,7 @@ $('loadBtn').onclick = async () => {
 function setData(d, folder) {
   state.data = d; state.folder = folder;
   store.set('folder', folder);
+  store.set('accountFolder', $('accountFolder').value.trim());
   $('folderChip').textContent = folder;
   if (!d.cards.some((c) => c.card === state.cardFilter)) state.cardFilter = 'all';
   document.querySelectorAll('[data-empty]').forEach((e) => e.classList.add('hidden'));
@@ -151,10 +194,10 @@ function noData() {
 
 function renderRunResult(d) {
   $('runResult').classList.remove('hidden');
-  $('runTiles').innerHTML = [
+  renderTiles($('runTiles'), [
     ['Statements', d.statements], ['Transactions', d.transactions], ['Files moved', d.moved],
-    ['Total debits', inr0(d.totalDebits)], ['Total credits', inr0(d.totalCredits)],
-  ].map(([l, v]) => `<div class="tile"><div class="label">${l}</div><div class="value">${esc(v)}</div></div>`).join('');
+    ['Total debits', d.totalDebits, '', inr0], ['Total credits', d.totalCredits, '', inr0],
+  ]);
   $('runIssues').innerHTML = issuesHtml(d.issues);
 }
 
@@ -181,33 +224,40 @@ function renderDashboard() {
   const st = d.statementList.filter((s) => sel === 'all' || s.card === sel);
 
   // card filter chips
-  $('dashCards').innerHTML = [`<button class="chip" data-card="all" aria-pressed="${sel === 'all'}">All cards</button>`]
+  $('dashCards').innerHTML = [`<button class="chip" data-card="all" aria-pressed="${sel === 'all'}">All</button>`]
     .concat(d.cards.map((c) => `<button class="chip" data-card="${esc(c.card)}" aria-pressed="${sel === c.card}"><span class="dot" style="background:${cardColor(c.card)}"></span>${esc(c.card)}</button>`)).join('');
   $('dashCards').onclick = (e) => { const b = e.target.closest('[data-card]'); if (b) { state.cardFilter = b.dataset.card; renderDashboard(); } };
 
   const sum = (arr, f) => arr.reduce((a, x) => a + f(x), 0);
-  const debits = sum(tx, (t) => t.debit);
+  // card bills, own transfers, investments and loans leave an account but are not spending
+  const spend = tx.filter((t) => !d.nonSpend.includes(t.category));
+  const debits = sum(spend, (t) => t.debit);
+  const moved = sum(tx, (t) => t.debit) - debits;
+  const account = tx.filter((t) => t.kind === 'account');
+  const received = sum(account.filter((t) => t.category === 'Money Received' || t.category === 'Interest Earned'), (t) => t.credit);
   const refunds = sum(tx.filter((t) => t.category === 'Refund/Reversal'), (t) => t.credit);
   const payments = sum(tx.filter((t) => t.category === 'Payment'), (t) => t.credit);
   const fees = sum(tx.filter((t) => t.category === 'Fees/GST' || t.category === 'Interest'), (t) => t.debit)
     - sum(tx.filter((t) => t.category === 'Refund/Reversal' && /FEE|GST/i.test(t.description)), (t) => t.credit);
   const reconciled = st.filter((s) => s.reconciled === true).length;
-  $('dashTiles').innerHTML = [
-    ['Net spend', inr0(debits - refunds), `${inr0(debits)} charged − ${inr0(refunds)} refunds`],
-    ['Payments made', inr0(payments), `${tx.filter((t) => t.category === 'Payment').length} payments`],
-    ['Fees & interest', inr0(fees), 'markup, GST, annual & late fees'],
+  renderTiles($('dashTiles'), [
+    ['Net spend', debits - refunds, `${inr0(debits)} charged − ${inr0(refunds)} refunds`, inr0],
+    ...(account.length ? [['Money received', received, 'into bank accounts, without own transfers', inr0],
+      ['Not spending', moved, 'card bills, own transfers, investments, loans', inr0]] : []),
+    ...(st.length && st.every((s) => s.kind === 'account') ? [] : [['Card payments', payments, `${tx.filter((t) => t.category === 'Payment').length} payments`, inr0]]),
+    ['Fees & interest', fees, 'markup, GST, annual & late fees', inr0],
     ['Statements', st.length, `${reconciled} of ${st.length} reconciled`],
-  ].map(([l, v, s]) => `<div class="tile"><div class="label">${l}</div><div class="value">${esc(v)}</div><div class="sub">${esc(s)}</div></div>`).join('');
+  ]);
 
-  drawMonthChart(tx, sel);
-  drawCategoryChart(tx);
+  drawMonthChart(spend, sel);
+  drawCategoryChart(spend);
 
   // cards table
   const cards = d.cards.filter((c) => sel === 'all' || c.card === sel);
-  $('cardTable').innerHTML = `<thead><tr><th>Card</th><th>Statements</th><th class="n">Debits (₹)</th><th class="n">Credits (₹)</th></tr></thead><tbody>` +
+  $('cardTable').innerHTML = `<thead><tr><th>Card / account</th><th>Statements</th><th class="n">Debits (₹)</th><th class="n">Credits (₹)</th></tr></thead><tbody>` +
     cards.map((c) => {
       const last = d.statementList.filter((s) => s.card === c.card).at(-1);
-      return `<tr><td><span class="sw" style="background:${cardColor(c.card)}"></span>${esc(c.card)}<div class="hint">Limit ${last?.creditLimit != null ? inr0(last.creditLimit) : '–'}</div></td><td>${c.statements}<div class="hint">${fmtD(c.first)} – ${fmtD(c.last)}</div></td><td class="n">${inr(c.debits)}</td><td class="n">${inr(c.credits)}</td></tr>`;
+      return `<tr><td><span class="sw" style="background:${cardColor(c.card)}"></span>${esc(c.card)}<div class="hint">${c.kind === 'account' ? 'Balance ' + inr0(last?.closingBalance) : 'Limit ' + (last?.creditLimit != null ? inr0(last.creditLimit) : '–')}</div></td><td>${c.statements}<div class="hint">${c.first === c.last ? fmtD(c.first) : `${fmtD(c.first)} – ${fmtD(c.last)}`}</div></td><td class="n">${inr(c.debits)}</td><td class="n">${inr(c.credits)}</td></tr>`;
     }).join('') + '</tbody>';
 
   // top merchants (debits, excluding fees/interest)
@@ -221,9 +271,14 @@ function renderDashboard() {
     const w = u.replace(/[^A-Z ]+/g, ' ').replace(NOISE, ' ').trim().split(/\s+/).slice(0, 2).join(' ');
     return w.replace(/\b\w/g, (c) => c).replace(/\B\w+/g, (x) => x.toLowerCase());
   };
+  // the payee inside bank narrations: UPI/P2M/<ref>/NAME/..., UPI/NAME/..., POS/NAME/..., OTHPOS<ref>NAME
+  const payee = (s) => {
+    const u = s.replace(/\bM\/S\.?\s*/i, '');
+    return (u.match(/\b(?:UPI\/(?:P2[AM]\/\d+\/)?|POS\/|OTHPOS\d+)([^/]+)/i) || u.match(/^NEFT\/(?:MB\/)?\w+\/([^/]+)/i))?.[1].trim() || s;
+  };
   const merch = new Map();
-  for (const t of tx) if (t.debit && !['Fees/GST', 'Interest'].includes(t.category)) {
-    const k = mKey(t.description) || t.description;
+  for (const t of spend) if (t.debit && !['Fees/GST', 'Interest'].includes(t.category)) {
+    const k = (t.kind === 'account' ? mKey(payee(t.description)) : mKey(t.description)) || t.description;
     const m = merch.get(k) || { name: k, total: 0, n: 0, cat: t.category };
     m.total += t.debit; m.n++; merch.set(k, m);
   }
@@ -237,7 +292,9 @@ function renderDashboard() {
 function baseChartOptions() {
   const text = css('--text-secondary'), grid = css('--grid');
   return {
-    responsive: true, maintainAspectRatio: false, animation: { duration: 250 },
+    responsive: true, maintainAspectRatio: false, 
+    // bars grow one after another, left to right / top to bottom
+    animation: calm.matches ? false : { duration: 600, easing: 'easeOutQuart', delay: (c) => (c.type === 'data' && c.mode === 'default' ? Math.min(c.dataIndex * 35, 500) : 0) },
     interaction: { mode: 'index', intersect: false },
     plugins: {
       legend: { labels: { color: text, boxWidth: 10, boxHeight: 10, useBorderRadius: true, borderRadius: 3, padding: 14 } },
@@ -310,8 +367,8 @@ function fillFilters() {
   const d = state.data;
   const keep = (el) => el.value;
   const opts = (el, first, values) => { const v = keep(el); el.innerHTML = `<option value="">${first}</option>` + values.map((x) => `<option>${esc(x)}</option>`).join(''); el.value = values.includes(v) ? v : ''; };
-  opts($('fCard'), 'All cards', d.cards.map((c) => c.card));
-  opts($('sCard'), 'All cards', d.cards.map((c) => c.card));
+  opts($('fCard'), 'All cards & accounts', d.cards.map((c) => c.card));
+  opts($('sCard'), 'All cards & accounts', d.cards.map((c) => c.card));
   opts($('fCat'), 'All categories', [...new Set(d.transactionList.map((t) => t.category))].sort());
 }
 function filteredTxns() {
@@ -366,7 +423,7 @@ function renderStatements() {
   const badge = (s) => s.reconciled == null ? '<span class="badge none">– n/a</span>'
     : s.reconciled ? '<span class="badge good">✓ Yes</span>' : `<span class="badge critical">✕ Off by ₹${inr(s.difference)}</span>`;
   $('stmtTable').innerHTML = `<thead><tr><th>Card</th><th>Statement</th><th>Period</th><th class="n">Previous (₹)</th><th class="n">Debits (₹)</th><th class="n">Credits (₹)</th><th class="n">Closing (₹)</th><th class="n">Total due (₹)</th><th class="n">Min due (₹)</th><th>Due date</th><th class="n">Txns</th><th>Reconciled</th><th>File</th></tr></thead><tbody>` +
-    rows.map((s) => `<tr><td><span class="sw" style="background:${cardColor(s.card)}"></span>${esc(s.card)}</td><td>${fmtD(s.statementDate)}</td><td class="muted">${esc(s.period)}</td><td class="n">${v(s.previousBalance)}</td><td class="n">${v(s.debits)}</td><td class="n">${v(s.credits)}</td><td class="n">${v(s.closingBalance)}</td><td class="n">${v(s.totalDue)}</td><td class="n">${v(s.minDue)}</td><td>${s.dueDate ? fmtD(s.dueDate) : '<span class="muted">No payment</span>'}</td><td class="n">${s.transactions}</td><td>${badge(s)}</td><td class="muted">${esc(s.file)}</td></tr>`).join('') + '</tbody>';
+    rows.map((s) => `<tr><td><span class="sw" style="background:${cardColor(s.card)}"></span>${esc(s.card)}</td><td>${fmtD(s.statementDate)}</td><td class="muted">${esc(s.period)}</td><td class="n">${v(s.previousBalance)}</td><td class="n">${v(s.debits)}</td><td class="n">${v(s.credits)}</td><td class="n">${v(s.closingBalance)}</td><td class="n">${v(s.totalDue)}</td><td class="n">${v(s.minDue)}</td><td>${s.dueDate ? fmtD(s.dueDate) : `<span class="muted">${s.kind === 'account' ? '–' : 'No payment'}</span>`}</td><td class="n">${s.transactions}</td><td>${badge(s)}</td><td class="muted">${esc(s.file)}</td></tr>`).join('') + '</tbody>';
 }
 $('sCard').addEventListener('input', () => state.data && renderStatements());
 
@@ -433,6 +490,7 @@ $('ulRun').onclick = async () => {
   const qs = new URLSearchParams(location.search); // ?folder=...&tab=... for bookmarks
   const folder = qs.get('folder') || store.get('folder');
   if (folder) { $('folder').value = folder; $('folderChip').textContent = folder; }
+  $('accountFolder').value = qs.get('folder') ? qs.get('accountFolder') || '' : store.get('accountFolder') || '';
   const tab = qs.get('tab') || store.get('tab');
   if (tab && $('tab-' + tab)) showTab(tab);
   if (folder) await loadData(folder, false);

@@ -1,6 +1,8 @@
 import { readdir, mkdir, rename, copyFile, unlink, rmdir, stat, access } from 'node:fs/promises';
 import { join, basename, dirname, resolve, extname, relative } from 'node:path';
-import { parseStatement, totalDebits, totalCredits, reconcileDiff } from './parsers.js';
+import { parseStatement, totalDebits, totalCredits, reconcileDiff, statementTransactions } from './parsers.js';
+import { mergeAccounts, markOwnTransfers } from './accounts.js';
+import { NON_SPEND } from './categorizer.js';
 import { writeExcel } from './excel.js';
 import { groupBy, fmtDate as fmt, fmtMonth as monYear } from './util.js';
 
@@ -13,12 +15,13 @@ export function yearFolder(d, financialYear) {
   return `FY${start}-${String((start + 1) % 100).padStart(2, '0')}`;
 }
 
-async function listPdfs(dir) {
+/** Statement files under `dir`: PDFs and spreadsheets, except the workbook this service writes and Excel's "~$" lock files. */
+async function listFiles(dir) {
   const out = [];
   for (const e of await readdir(dir, { withFileTypes: true })) {
     const p = join(dir, e.name);
-    if (e.isDirectory()) out.push(...(await listPdfs(p)));
-    else if (e.isFile() && extname(e.name).toLowerCase() === '.pdf') out.push(p);
+    if (e.isDirectory()) out.push(...(await listFiles(p)));
+    else if (e.isFile() && /\.(pdf|xlsx?|csv)$/i.test(e.name) && e.name !== EXCEL_NAME && !e.name.startsWith('~$')) out.push(p);
   }
   return out.sort();
 }
@@ -56,17 +59,24 @@ const fingerprint = (st) => JSON.stringify([
 const safeName = (s) => s.replace(/[<>:"/\\|?*]/g, '_');
 
 /**
- * Reads every statement PDF under `folder`, optionally moves each into <Card>/<Year>/,
- * and writes CreditCard_Transactions.xlsx into the folder.
+ * Reads every statement under `folder` (and the optional `accountFolder`), optionally moves credit card PDFs of
+ * `folder` into <Card>/<Year>/ - bank account files are never moved - and writes CreditCard_Transactions.xlsx into the folder.
  */
-export async function processFolder({ folder, password, moveFiles = true, financialYear = false, writeWorkbook = true }, log = () => {}, progress = () => {}) {
+export async function processFolder({ folder, accountFolder, password, moveFiles = true, financialYear = false, writeWorkbook = true }, log = () => {}, progress = () => {}) {
   folder = resolve(folder);
   if (!(await stat(folder).catch(() => null))?.isDirectory()) throw Object.assign(new Error(`Folder not found: ${folder}`), { statusCode: 400 });
+  if (accountFolder) {
+    accountFolder = resolve(accountFolder);
+    if (!(await stat(accountFolder).catch(() => null))?.isDirectory()) throw Object.assign(new Error(`Folder not found: ${accountFolder}`), { statusCode: 400 });
+  }
   const res = { folder, statements: [], issues: [], moved: 0, excelPath: '' };
-  const files = await listPdfs(folder);
-  log(`Found ${files.length} PDF file(s).`);
+  const files = await listFiles(folder);
+  const movable = new Set(files);
+  // one folder may contain the other: read each file once, and move nothing that is in the account folder
+  if (accountFolder) for (const f of await listFiles(accountFolder)) { if (!movable.delete(f)) files.push(f); }
+  log(`Found ${files.length} statement file(s).`);
 
-  // 1) read every PDF
+  // 1) read every file
   const parsed = [];
   for (const [i, f] of files.entries()) {
     progress(i, files.length, basename(f));
@@ -84,13 +94,13 @@ export async function processFolder({ folder, password, moveFiles = true, financ
     if (matches.length === 1) st.cardLast = matches[0];
   }
 
-  // 3) move + de-duplicate
+  // 3) credit cards: move + de-duplicate
   const seen = new Map();     // statement key -> first statement with it
   const sameLabel = new Map(); // card + date -> first statement with it
   const emptied = new Set();  // folders PDFs were moved out of
-  for (const st of parsed) {
+  for (const st of parsed.filter((s) => s.kind === 'card')) {
     const f = st.sourceFile;
-    if (moveFiles) {
+    if (moveFiles && movable.has(f)) {
       const destDir = join(folder, safeName(st.card), yearFolder(st.statementDate, financialYear));
       let dest = join(destDir, basename(f));
       if (resolve(dest).toLowerCase() !== resolve(f).toLowerCase()) {
@@ -121,6 +131,17 @@ export async function processFolder({ folder, password, moveFiles = true, financ
     log(`  OK ${basename(f)} -> ${st.card}, ${fmt(st.statementDate)}, ${st.transactions.length} txn`);
   }
 
+  // 4) bank accounts: the same account as PDF and spreadsheet is counted once
+  const accounts = mergeAccounts(parsed.filter((s) => s.kind === 'account'), (m) => { res.issues.push(m); log(`  = ${m}`); });
+  for (const st of accounts) {
+    res.statements.push(st);
+    const diff = reconcileDiff(st);
+    if (st.balanceBreaks || (diff != null && Math.abs(diff) > 100))
+      res.issues.push(`CHECK ${basename(st.sourceFile)} (${st.card}): the running balance does not add up (${st.balanceBreaks} place(s), total difference ${money(diff ?? 0)}) - a transaction may be missing or misread.`);
+    log(`  OK ${basename(st.sourceFile)} -> ${st.card}, ${st.period}, ${st.transactions.length} txn`);
+  }
+  markOwnTransfers(accounts);
+
   const byCard = groupBy(res.statements, (s) => s.card);
   // statements without readable balances were not verified: say so instead of implying they were
   for (const [card, list] of byCard) {
@@ -128,8 +149,9 @@ export async function processFolder({ folder, password, moveFiles = true, financ
     if (n) res.issues.push(`UNCHECKED ${card}: ${n} of ${list.length} statement(s) could not be reconciled because the opening or closing balance was not found.`);
   }
 
-  // gaps in monthly statements
+  // gaps in monthly card statements (account statements cover any period)
   for (const [card, list] of byCard) {
+    if (list[0].kind === 'account') continue;
     const months = [...new Set(list.map((s) => s.statementDate.getUTCFullYear() * 12 + s.statementDate.getUTCMonth()))].sort((a, b) => a - b);
     for (let k = 1; k < months.length; k++) {
       const gap = months[k] - months[k - 1];
@@ -157,24 +179,25 @@ const rs = (c) => (c == null ? null : c / 100);
 export function toDto(res) {
   const statements = [...res.statements].sort((a, b) => a.card.localeCompare(b.card) || a.statementDate - b.statementDate).map((s) => {
     const diff = reconcileDiff(s);
+    const all = { transactions: statementTransactions(s) };
     return {
-      card: s.card, bank: s.bank, statementDate: iso(s.statementDate), period: s.period,
-      previousBalance: rs(s.previousBalance), debits: rs(totalDebits(s)), credits: rs(totalCredits(s)),
+      card: s.card, bank: s.bank, kind: s.kind, statementDate: iso(s.statementDate), period: s.period,
+      previousBalance: rs(s.previousBalance), debits: rs(totalDebits(all)), credits: rs(totalCredits(all)),
       closingBalance: rs(s.totalOutstanding), totalDue: rs(s.totalDue), minDue: rs(s.minDue),
       dueDate: iso(s.dueDate), creditLimit: rs(s.creditLimit),
       reconciled: diff == null ? null : Math.abs(diff) <= 100, difference: rs(diff),
-      file: relative(res.folder, s.sourceFile), transactions: s.transactions.length,
+      file: relative(res.folder, s.sourceFile), transactions: all.transactions.length,
     };
   });
   const transactions = res.statements
     .flatMap((s) => s.transactions.map((t) => ({
-      card: s.card, bank: s.bank, txnDate: iso(t.txnDate), statementDate: iso(s.statementDate),
+      card: s.card, bank: s.bank, kind: s.kind, txnDate: iso(t.txnDate), statementDate: iso(s.statementDate),
       description: t.description, category: t.category,
       debit: t.isCredit ? 0 : t.amount / 100, credit: t.isCredit ? t.amount / 100 : 0,
       file: relative(res.folder, s.sourceFile),
     })))
     .sort((a, b) => a.card.localeCompare(b.card) || a.txnDate.localeCompare(b.txnDate));
-  return { ...summarize(res), statementList: statements, transactionList: transactions, generatedAt: new Date().toISOString() };
+  return { ...summarize(res), statementList: statements, transactionList: transactions, nonSpend: NON_SPEND, generatedAt: new Date().toISOString() };
 }
 
 /** JSON-friendly summary of a run (amounts in rupees). */
@@ -191,6 +214,7 @@ export function summarize(res) {
     cards: [...groupBy(res.statements, (s) => s.card)].sort().map(([card, list]) => ({
       card,
       bank: list[0].bank,
+      kind: list[0].kind,
       statements: list.length,
       first: list.map((s) => s.statementDate).sort((a, b) => a - b)[0].toISOString().slice(0, 10),
       last: list.map((s) => s.statementDate).sort((a, b) => b - a)[0].toISOString().slice(0, 10),

@@ -1,6 +1,6 @@
 import ExcelJS from 'exceljs';
 import { basename, dirname, relative } from 'node:path';
-import { totalDebits, totalCredits, reconcileDiff } from './parsers.js';
+import { totalDebits, totalCredits, reconcileDiff, statementTransactions } from './parsers.js';
 import { groupBy, fmtMonth } from './util.js';
 
 const MONEY = '#,##0.00';
@@ -35,7 +35,7 @@ export async function writeExcel(res, path) {
 
   // ---- Summary ----
   const ws = wb.addWorksheet('Summary');
-  ws.getCell('A1').value = 'Credit Card Summary';
+  ws.getCell('A1').value = res.statements.some((s) => s.kind === 'account') ? 'Credit Card and Bank Account Summary' : 'Credit Card Summary';
   ws.getCell('A1').font = { bold: true, size: 14 };
   ws.getCell('A2').value = `Generated ${new Date().toLocaleString('en-IN')} from ${res.statements.length} statement(s)`;
   ws.getRow(4).values = ['Card', 'Bank', 'Statements', 'First Statement', 'Last Statement', 'Total Debits', 'Total Credits', 'Transactions'];
@@ -87,7 +87,8 @@ export async function writeExcel(res, path) {
   sorted.forEach((s, i) => {
     const row = ss.getRow(i + 2);
     const diff = reconcileDiff(s);
-    row.values = [s.card, s.statementDate, s.period, r2(s.previousBalance), r2(totalDebits(s)), r2(totalCredits(s)), r2(s.totalOutstanding),
+    const all = { transactions: statementTransactions(s) };
+    row.values = [s.card, s.statementDate, s.period, r2(s.previousBalance), r2(totalDebits(all)), r2(totalCredits(all)), r2(s.totalOutstanding),
       r2(s.totalDue), r2(s.minDue), s.dueDate, r2(s.creditLimit),
       diff == null ? 'n/a' : Math.abs(diff) <= 100 ? 'Yes' : `No (${(diff / 100).toFixed(2)})`, relative(baseDir, s.sourceFile)];
     row.getCell(2).numFmt = DATE; row.getCell(10).numFmt = DATE;
