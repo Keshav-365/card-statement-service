@@ -27,9 +27,48 @@ $('themeBtn').onclick = () => {
 };
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => state.data && renderDashboard());
 
+/* ---------------- motion ---------------- */
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const shownValues = new Map(); // tile -> number on screen, so a filter change counts from the old value to the new one
+/** Renders tiles as [label, number, sub, format]; numbers run to their new value. The final text is in the HTML from the start. */
+function renderTiles(box, tiles) {
+  box.dataset.n = tiles.length; // the dashboard layout depends on it
+  box.innerHTML = tiles.map(([label, n, sub, fmt = String]) =>
+    `<div class="tile"><div class="label">${esc(label)}</div><div class="value">${esc(fmt(n))}</div>${sub ? `<div class="sub">${esc(sub)}</div>` : ''}</div>`).join('');
+  box.querySelectorAll('.value').forEach((el, i) => {
+    const [label, to, , fmt = String] = tiles[i];
+    const key = box.id + label, from = shownValues.get(key) ?? 0;
+    shownValues.set(key, to);
+    if (calm.matches || from === to) return;
+    const t0 = performance.now();
+    let done = false;
+    // browsers pause frames in covered windows: the timer guarantees the exact amount is what stays on screen
+    setTimeout(() => { done = true; el.textContent = fmt(to); }, 750);
+    const step = (t) => {
+      if (done) return;
+      const p = Math.min(1, Math.max(0, t - t0) / 700);
+      el.textContent = fmt(p === 1 ? to : Math.round(from + (to - from) * (1 - (1 - p) ** 4)));
+      if (p < 1 && el.isConnected) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  });
+}
+
 /* ---------------- tabs ---------------- */
+function moveTabMark() {
+  const b = document.querySelector('.tabs button.active'), m = document.querySelector('.tab-mark');
+  m.style.width = b.offsetWidth + 'px'; m.style.height = b.offsetHeight + 'px';
+  m.style.transform = `translate(${b.offsetLeft}px, ${b.offsetTop}px)`;
+}
+new ResizeObserver(moveTabMark).observe(document.querySelector('.tabs'));
 function showTab(name) {
-  document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
+  document.querySelectorAll('.tabs button').forEach((b) => {
+    const on = b.dataset.tab === name;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', on);
+    if (on) { $('pageTitle').textContent = b.textContent.trim(); b.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
+  });
+  moveTabMark();
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.id === 'tab-' + name));
   store.set('tab', name);
   if (name === 'dashboard' && state.data) renderDashboard(); // charts need a visible canvas to size
@@ -155,10 +194,10 @@ function noData() {
 
 function renderRunResult(d) {
   $('runResult').classList.remove('hidden');
-  $('runTiles').innerHTML = [
+  renderTiles($('runTiles'), [
     ['Statements', d.statements], ['Transactions', d.transactions], ['Files moved', d.moved],
-    ['Total debits', inr0(d.totalDebits)], ['Total credits', inr0(d.totalCredits)],
-  ].map(([l, v]) => `<div class="tile"><div class="label">${l}</div><div class="value">${esc(v)}</div></div>`).join('');
+    ['Total debits', d.totalDebits, '', inr0], ['Total credits', d.totalCredits, '', inr0],
+  ]);
   $('runIssues').innerHTML = issuesHtml(d.issues);
 }
 
@@ -201,14 +240,14 @@ function renderDashboard() {
   const fees = sum(tx.filter((t) => t.category === 'Fees/GST' || t.category === 'Interest'), (t) => t.debit)
     - sum(tx.filter((t) => t.category === 'Refund/Reversal' && /FEE|GST/i.test(t.description)), (t) => t.credit);
   const reconciled = st.filter((s) => s.reconciled === true).length;
-  $('dashTiles').innerHTML = [
-    ['Net spend', inr0(debits - refunds), `${inr0(debits)} charged − ${inr0(refunds)} refunds`],
-    ...(account.length ? [['Money received', inr0(received), 'into bank accounts, without own transfers'],
-      ['Not spending', inr0(moved), 'card bills, own transfers, investments, loans']] : []),
-    ['Card payments', inr0(payments), `${tx.filter((t) => t.category === 'Payment').length} payments`],
-    ['Fees & interest', inr0(fees), 'markup, GST, annual & late fees'],
+  renderTiles($('dashTiles'), [
+    ['Net spend', debits - refunds, `${inr0(debits)} charged − ${inr0(refunds)} refunds`, inr0],
+    ...(account.length ? [['Money received', received, 'into bank accounts, without own transfers', inr0],
+      ['Not spending', moved, 'card bills, own transfers, investments, loans', inr0]] : []),
+    ...(st.length && st.every((s) => s.kind === 'account') ? [] : [['Card payments', payments, `${tx.filter((t) => t.category === 'Payment').length} payments`, inr0]]),
+    ['Fees & interest', fees, 'markup, GST, annual & late fees', inr0],
     ['Statements', st.length, `${reconciled} of ${st.length} reconciled`],
-  ].map(([l, v, s]) => `<div class="tile"><div class="label">${l}</div><div class="value">${esc(v)}</div><div class="sub">${esc(s)}</div></div>`).join('');
+  ]);
 
   drawMonthChart(spend, sel);
   drawCategoryChart(spend);
@@ -218,7 +257,7 @@ function renderDashboard() {
   $('cardTable').innerHTML = `<thead><tr><th>Card / account</th><th>Statements</th><th class="n">Debits (₹)</th><th class="n">Credits (₹)</th></tr></thead><tbody>` +
     cards.map((c) => {
       const last = d.statementList.filter((s) => s.card === c.card).at(-1);
-      return `<tr><td><span class="sw" style="background:${cardColor(c.card)}"></span>${esc(c.card)}<div class="hint">${c.kind === 'account' ? 'Balance ' + inr0(last?.closingBalance) : 'Limit ' + (last?.creditLimit != null ? inr0(last.creditLimit) : '–')}</div></td><td>${c.statements}<div class="hint">${fmtD(c.first)} – ${fmtD(c.last)}</div></td><td class="n">${inr(c.debits)}</td><td class="n">${inr(c.credits)}</td></tr>`;
+      return `<tr><td><span class="sw" style="background:${cardColor(c.card)}"></span>${esc(c.card)}<div class="hint">${c.kind === 'account' ? 'Balance ' + inr0(last?.closingBalance) : 'Limit ' + (last?.creditLimit != null ? inr0(last.creditLimit) : '–')}</div></td><td>${c.statements}<div class="hint">${c.first === c.last ? fmtD(c.first) : `${fmtD(c.first)} – ${fmtD(c.last)}`}</div></td><td class="n">${inr(c.debits)}</td><td class="n">${inr(c.credits)}</td></tr>`;
     }).join('') + '</tbody>';
 
   // top merchants (debits, excluding fees/interest)
@@ -253,7 +292,9 @@ function renderDashboard() {
 function baseChartOptions() {
   const text = css('--text-secondary'), grid = css('--grid');
   return {
-    responsive: true, maintainAspectRatio: false, animation: { duration: 250 },
+    responsive: true, maintainAspectRatio: false, 
+    // bars grow one after another, left to right / top to bottom
+    animation: calm.matches ? false : { duration: 600, easing: 'easeOutQuart', delay: (c) => (c.type === 'data' && c.mode === 'default' ? Math.min(c.dataIndex * 35, 500) : 0) },
     interaction: { mode: 'index', intersect: false },
     plugins: {
       legend: { labels: { color: text, boxWidth: 10, boxHeight: 10, useBorderRadius: true, borderRadius: 3, padding: 14 } },
