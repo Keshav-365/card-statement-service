@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Card Statement Organizer</title>
+<link rel="stylesheet" href="/app.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='7' width='28' height='19' rx='3' fill='%231f4e78'/%3E%3Crect x='2' y='11' width='28' height='4' fill='%23fff'/%3E%3C/svg%3E">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><rect x="2" y="7" width="28" height="19" rx="3" fill="currentColor"/><rect x="2" y="11" width="28" height="4" fill="var(--surface-1)"/></svg>
+    <span>Card Statement Organizer</span>
+  </div>
+  <div class="folder-chip" id="folderChip" title="Current folder"></div>
+  <button class="icon-btn" id="themeBtn" title="Toggle dark mode" aria-label="Toggle dark mode">◐</button>
+</header>
+
+<nav class="tabs" role="tablist">
+  <button role="tab" data-tab="organize" class="active">Organize</button>
+  <button role="tab" data-tab="dashboard">Dashboard</button>
+  <button role="tab" data-tab="transactions">Transactions</button>
+  <button role="tab" data-tab="statements">Statements</button>
+  <button role="tab" data-tab="unlock">Unlock PDF</button>
+</nav>
+
+<main>
+  <!-- ============ ORGANIZE ============ -->
+  <section id="tab-organize" class="tab active">
+    <div class="panel">
+      <h2>1. Choose the statements folder</h2>
+      <div class="row">
+        <input type="text" id="folder" placeholder="e.g. D:\Accounting\CrediteCard2024_20" autocomplete="off">
+        <button id="browse">Browse…</button>
+        <button id="loadBtn" title="Read the folder without moving anything">Load data</button>
+      </div>
+      <p class="hint">The folder on this computer that contains your credit card PDF statements. Sub-folders are included.</p>
+
+      <h2>2. Options</h2>
+      <div class="opts">
+        <label class="check"><input type="checkbox" id="move" checked> Move PDFs into <b>Card \ Year</b> folders</label>
+        <label>Year folders
+          <select id="fy"><option value="0">Calendar year (2024, 2025…)</option><option value="1">Financial year (FY2024-25)</option></select>
+        </label>
+        <label>PDF password <input type="password" id="password" placeholder="only if locked" autocomplete="off"></label>
+      </div>
+
+      <h2>3. Run</h2>
+      <div class="row">
+        <button class="primary" id="run">Organize &amp; Create Excel</button>
+        <a class="btn hidden" id="download">⬇ Download Excel</a>
+        <button class="hidden" id="toDash">View dashboard →</button>
+      </div>
+
+      <div id="progressBox" class="hidden">
+        <div class="progress"><div id="bar"></div></div>
+        <div class="hint" id="progressText"></div>
+      </div>
+      <div id="msg"></div>
+    </div>
+
+    <div class="panel hidden" id="runResult">
+      <h2>Result</h2>
+      <div class="tiles" id="runTiles"></div>
+      <div id="runIssues"></div>
+      <details><summary>Processing log</summary><pre id="log"></pre></details>
+    </div>
+  </section>
+
+  <!-- ============ DASHBOARD ============ -->
+  <section id="tab-dashboard" class="tab">
+    <div class="empty hidden" data-empty>No data yet. Go to <a href="#" data-goto="organize">Organize</a> and run or load a folder.</div>
+    <div data-has-data>
+      <div class="filterbar" id="dashCards" role="group" aria-label="Card filter"></div>
+      <div class="tiles" id="dashTiles"></div>
+      <div class="grid2">
+        <div class="panel chart-panel">
+          <h3>Spend by month</h3>
+          <p class="hint">Debits by transaction month, stacked by card</p>
+          <div class="chart-box tall"><canvas id="monthChart" role="img" aria-label="Monthly debits by card"></canvas></div>
+        </div>
+        <div class="panel chart-panel">
+          <h3>Spend by category</h3>
+          <p class="hint">All debits, largest first</p>
+          <div class="chart-box tall"><canvas id="catChart" role="img" aria-label="Debits by category"></canvas></div>
+        </div>
+      </div>
+      <div class="grid2">
+        <div class="panel">
+          <h3>Cards</h3>
+          <div class="table-wrap"><table class="data" id="cardTable"></table></div>
+        </div>
+        <div class="panel">
+          <h3>Top merchants</h3>
+          <div class="table-wrap"><table class="data" id="merchTable"></table></div>
+        </div>
+      </div>
+      <div class="panel" id="dashIssuesPanel">
+        <h3>Notes</h3>
+        <div id="dashIssues"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ TRANSACTIONS ============ -->
+  <section id="tab-transactions" class="tab">
+    <div class="empty hidden" data-empty>No data yet. Go to <a href="#" data-goto="organize">Organize</a> and run or load a folder.</div>
+    <div data-has-data>
+      <div class="panel">
+        <div class="filterbar">
+          <input type="search" id="fSearch" placeholder="Search description…">
+          <select id="fCard"></select>
+          <select id="fCat"></select>
+          <select id="fType"><option value="">Debit &amp; Credit</option><option value="dr">Debits only</option><option value="cr">Credits only</option></select>
+          <label class="inline">From <input type="date" id="fFrom"></label>
+          <label class="inline">To <input type="date" id="fTo"></label>
+          <button id="fReset">Reset</button>
+          <button id="fExport">Export CSV</button>
+        </div>
+        <div class="hint" id="txnCount"></div>
+        <div class="table-wrap scroll"><table class="data sortable" id="txnTable"></table></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ STATEMENTS ============ -->
+  <section id="tab-statements" class="tab">
+    <div class="empty hidden" data-empty>No data yet. Go to <a href="#" data-goto="organize">Organize</a> and run or load a folder.</div>
+    <div data-has-data>
+      <div class="panel">
+        <div class="filterbar"><select id="sCard"></select></div>
+        <div class="table-wrap scroll"><table class="data" id="stmtTable"></table></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ UNLOCK PDF ============ -->
+  <section id="tab-unlock" class="tab">
+    <div class="panel">
+      <h2>1. Choose the locked PDF file(s)</h2>
+      <div class="row">
+        <input type="file" id="ulFiles" accept="application/pdf,.pdf" multiple>
+      </div>
+      <p class="hint">You can pick several files at once if they share the same password.</p>
+
+      <h2>2. Password</h2>
+      <div class="row">
+        <input type="password" id="ulPassword" placeholder="PDF password" autocomplete="off">
+        <label class="check"><input type="checkbox" id="ulShow"> Show</label>
+      </div>
+      <p class="hint">Leave it empty for files that open without a password but block printing or copying.</p>
+      <div class="row" style="margin-top:10px">
+        <label class="check"><input type="checkbox" id="ulScripts" checked> Also remove pop-up messages on open (e.g. "DO NOT SHARE your OTP…")</label>
+      </div>
+
+      <h2>3. Save unlocked files to</h2>
+      <div class="row">
+        <input type="text" id="ulOut" placeholder="e.g. D:\Accounting\Unlocked" autocomplete="off">
+        <button id="ulBrowse">Browse…</button>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <label class="check"><input type="checkbox" id="ulOverwrite"> Replace files with the same name in this folder</label>
+      </div>
+      <p class="hint">Files keep their original names. Leave the folder empty to download them through the browser instead.</p>
+
+      <h2>4. Remove password</h2>
+      <div class="row">
+        <button class="primary" id="ulRun">Remove password</button>
+      </div>
+      <div id="ulMsg"></div>
+      <div class="table-wrap hidden" id="ulResultWrap"><table class="data" id="ulResult"></table></div>
+    </div>
+  </section>
+</main>
+
+<dialog id="dlg">
+  <header>Select folder</header>
+  <div class="cur" id="cur"></div>
+  <div class="dirs" id="dirs"></div>
+  <footer><button id="up">⬆ Up</button><span class="row"><button id="cancel">Cancel</button><button class="primary" id="choose">Select this folder</button></span></footer>
+</dialog>
+
+<div id="tooltip" class="hidden"></div>
+<script src="/vendor/chartjs/chart.umd.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>
