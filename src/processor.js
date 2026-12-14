@@ -1,5 +1,5 @@
 import { readdir, mkdir, rename, copyFile, unlink, rmdir, stat, access } from 'node:fs/promises';
-import { join, basename, resolve, extname, relative } from 'node:path';
+import { join, basename, dirname, resolve, extname, relative } from 'node:path';
 import { parseStatement, totalDebits, totalCredits, reconcileDiff } from './parsers.js';
 import { writeExcel } from './excel.js';
 import { groupBy, fmtDate as fmt, fmtMonth as monYear } from './util.js';
@@ -39,14 +39,19 @@ async function moveFile(src, dst) {
   }
 }
 
-async function removeEmptyDirs(root) {
-  for (const e of await readdir(root, { withFileTypes: true })) {
-    if (!e.isDirectory()) continue;
-    const p = join(root, e.name);
-    await removeEmptyDirs(p);
-    if ((await readdir(p)).length === 0) await rmdir(p);
+/** Removes `dir` and then its parents while they are empty, stopping at `root` (which is kept). */
+async function removeIfEmpty(dir, root) {
+  while (relative(root, dir) && (await readdir(dir).catch(() => null))?.length === 0) {
+    try { await rmdir(dir); } catch { return; } // in use: leaving an empty folder behind is harmless
+    dir = dirname(dir);
   }
 }
+
+/** Identifies a statement by its content, for when the card number is not fully known. */
+const fingerprint = (st) => JSON.stringify([
+  st.period, st.previousBalance, st.totalOutstanding, st.totalDue, st.minDue, st.creditLimit,
+  st.transactions.map((t) => [t.txnDate, t.description, t.amount, t.isCredit]),
+]);
 
 const safeName = (s) => s.replace(/[<>:"/\\|?*]/g, '_');
 
@@ -80,7 +85,9 @@ export async function processFolder({ folder, password, moveFiles = true, financ
   }
 
   // 3) move + de-duplicate
-  const seen = new Map();
+  const seen = new Map();     // statement key -> first statement with it
+  const sameLabel = new Map(); // card + date -> first statement with it
+  const emptied = new Set();  // folders PDFs were moved out of
   for (const st of parsed) {
     const f = st.sourceFile;
     if (moveFiles) {
@@ -90,17 +97,23 @@ export async function processFolder({ folder, password, moveFiles = true, financ
         await mkdir(destDir, { recursive: true });
         dest = await uniquePath(dest);
         await moveFile(f, dest);
+        emptied.add(dirname(f));
         res.moved++;
       }
       st.sourceFile = dest;
     }
-    const key = `${st.card}|${st.statementDate.toISOString().slice(0, 10)}`;
+    const label = `${st.card}|${st.statementDate.toISOString().slice(0, 10)}`;
+    // "Card-XXXX" or "SBI-XX93" can stand for several cards, so those must also match on content
+    const key = st.cardLast.includes('X') ? `${label}|${fingerprint(st)}` : label;
     if (seen.has(key)) {
       res.issues.push(`DUPLICATE ${basename(f)} is the same statement as ${basename(seen.get(key).sourceFile)} (${st.card}, ${fmt(st.statementDate)}) - counted once.`);
       log(`  = ${basename(f)}: duplicate of ${basename(seen.get(key).sourceFile)}`);
       continue;
     }
     seen.set(key, st);
+    if (sameLabel.has(label))
+      res.issues.push(`NOTE ${basename(f)} and ${basename(sameLabel.get(label).sourceFile)} are both ${st.card}, ${fmt(st.statementDate)} but have different contents - both counted. The full card number could not be read, so ${st.card} may combine several cards.`);
+    else sameLabel.set(label, st);
     res.statements.push(st);
     const diff = reconcileDiff(st);
     if (diff != null && Math.abs(diff) > 100)
@@ -108,8 +121,14 @@ export async function processFolder({ folder, password, moveFiles = true, financ
     log(`  OK ${basename(f)} -> ${st.card}, ${fmt(st.statementDate)}, ${st.transactions.length} txn`);
   }
 
-  // gaps in monthly statements
   const byCard = groupBy(res.statements, (s) => s.card);
+  // statements without readable balances were not verified: say so instead of implying they were
+  for (const [card, list] of byCard) {
+    const n = list.filter((s) => reconcileDiff(s) == null).length;
+    if (n) res.issues.push(`UNCHECKED ${card}: ${n} of ${list.length} statement(s) could not be reconciled because the opening or closing balance was not found.`);
+  }
+
+  // gaps in monthly statements
   for (const [card, list] of byCard) {
     const months = [...new Set(list.map((s) => s.statementDate.getUTCFullYear() * 12 + s.statementDate.getUTCMonth()))].sort((a, b) => a - b);
     for (let k = 1; k < months.length; k++) {
@@ -122,7 +141,7 @@ export async function processFolder({ folder, password, moveFiles = true, financ
   }
 
   progress(files.length, files.length, '');
-  if (moveFiles) await removeEmptyDirs(folder);
+  for (const dir of emptied) await removeIfEmpty(dir, folder);
   res.excelPath = join(folder, EXCEL_NAME);
   if (writeWorkbook) {
     await writeExcel(res, res.excelPath);

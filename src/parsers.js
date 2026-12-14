@@ -42,11 +42,13 @@ const escapeRx = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // ---------- entry point ----------
 export async function parseStatement(path, password) {
   const lines = await readLines(path, password);
-  const all = lines.join('\n');
+  // Detect the bank from everything except the transactions: a merchant can be named after another bank.
+  const text = lines.filter((l) => !/^\d{2}\/\d{2}\/\d{4}\s.*\d\.\d{2}\b/.test(l)).join('\n');
   let st;
-  if (/INDUSIND/i.test(all)) st = parseIndusInd(lines);
-  else if (/SBI Card/i.test(all) && lines.some((l) => l.startsWith('Date  |  Transaction Details  |  Amount'))) st = parseSbi(lines, path);
-  else if (/kotak/i.test(all)) st = parseGeneric(lines, 'Kotak');
+  // SBI first: its table header is specific, and its descriptions can wrap onto lines of their own
+  if (/SBI Card/i.test(text) && lines.some((l) => l.startsWith('Date  |  Transaction Details  |  Amount'))) st = parseSbi(lines, path);
+  else if (/INDUSIND/i.test(text)) st = parseIndusInd(lines);
+  else if (/kotak/i.test(text)) st = parseGeneric(lines, 'Kotak');
   else st = parseGeneric(lines, 'Card');
 
   if (!st.statementDate) throw new Error('Could not find the statement date (unsupported statement format).');
