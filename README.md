@@ -10,6 +10,7 @@ Supported statements: **SBI Card, IndusInd, Kotak** (other banks: best effort, o
 ```bash
 npm install
 npm start            # http://127.0.0.1:3000
+npm test             # parser and processing tests (synthetic PDFs)
 ```
 
 Open http://127.0.0.1:3000, click **Browse…**, pick the folder, click **Organize & Create Excel**.
@@ -57,7 +58,7 @@ Chart.js is served from `node_modules`, so the UI works without internet.
 ```
 
 Response: `statements`, `transactions`, `moved`, `totalDebits`, `totalCredits`, per-card `cards[]`,
-`issues[]` (duplicates, missing months, statements that don't reconcile), `excelPath`, `log[]`.
+`issues[]` (duplicates, missing months, statements that don't or can't be reconciled), `excelPath`, `log[]`.
 
 Re-running on the same folder is safe: PDFs already in place are not moved again, new PDFs are filed, and the Excel is rebuilt.
 
@@ -67,7 +68,7 @@ Re-running on the same folder is safe: PDFs already in place are not moved again
 - **All Transactions** – every entry, sorted by card then date (Debit / Credit columns, source file)
 - **One sheet per card** – that card's entries by date with a cumulative Dr − Cr column
 - **Statements** – one row per statement: balances, due dates, credit limit, and a *Reconciled* check
-- **Notes** – duplicates skipped, gaps between statements, anything that didn't reconcile
+- **Notes** – duplicates skipped, gaps between statements, anything that didn't reconcile or couldn't be checked
 
 ## Layout
 
@@ -80,5 +81,6 @@ src/categorizer.js keyword-based spend categories
 src/excel.js       workbook writer (exceljs)
 src/unlock.js      removes PDF passwords and JavaScript pop-ups (mupdf)
 public/            web UI (index.html, app.css, app.js)
+test/              automated tests (node --test)
 scripts/           dev helpers (dump PDF text, self-test against a reference CSV)
 ```

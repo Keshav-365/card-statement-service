@@ -165,7 +165,7 @@ const cardColor = (card) => {
 };
 function issuesHtml(issues) {
   if (!issues.length) return '<p><span class="badge good">✓ All good</span> Every statement was read and reconciled.</p>';
-  const kind = { DUPLICATE: ['warning', '⧉ Duplicate'], GAP: ['none', '… Gap'], CHECK: ['critical', '✕ Check'], SKIPPED: ['critical', '✕ Skipped'] };
+  const kind = { DUPLICATE: ['warning', '⧉ Duplicate'], GAP: ['none', '… Gap'], CHECK: ['critical', '✕ Check'], UNCHECKED: ['warning', '? Not checked'], SKIPPED: ['critical', '✕ Skipped'] };
   return '<ul class="issues">' + issues.map((t) => {
     const k = t.split(' ')[0];
     const [cls, label] = kind[k] || ['none', 'Note'];
