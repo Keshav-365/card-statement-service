@@ -35,11 +35,16 @@
         <button id="browse">Browse…</button>
         <button id="loadBtn" title="Read the folder without moving anything">Load data</button>
       </div>
-      <p class="hint">The folder on this computer that contains your credit card PDF statements. Sub-folders are included.</p>
+      <p class="hint">The folder on this computer that contains your statements. If you only have bank account statements, choose that folder here. Sub-folders are included.</p>
+      <div class="row" style="margin-top:10px">
+        <input type="text" id="accountFolder" placeholder="Optional: bank account / debit card folder, e.g. D:\Account 2026-2027" aria-label="Bank account folder" autocomplete="off">
+        <button id="acBrowse">Browse…</button>
+      </div>
+      <p class="hint">Bank account statements (PDF, .xls, .xlsx, .csv) are merged into the same Excel. They are never moved, and an account saved as both PDF and Excel is counted once.</p>
 
       <h2>2. Options</h2>
       <div class="opts">
-        <label class="check"><input type="checkbox" id="move" checked> Move PDFs into <b>Card \ Year</b> folders</label>
+        <label class="check"><input type="checkbox" id="move" checked> Move PDFs into <b>Card \ Year</b> folders (credit cards only)</label>
         <label>Year folders
           <select id="fy"><option value="0">Calendar year (2024, 2025…)</option><option value="1">Financial year (FY2024-25)</option></select>
         </label>
@@ -77,18 +82,18 @@
       <div class="grid2">
         <div class="panel chart-panel">
           <h3>Spend by month</h3>
-          <p class="hint">Debits by transaction month, stacked by card</p>
+          <p class="hint">By transaction month, stacked by card or account</p>
           <div class="chart-box tall"><canvas id="monthChart" role="img" aria-label="Monthly debits by card"></canvas></div>
         </div>
         <div class="panel chart-panel">
           <h3>Spend by category</h3>
-          <p class="hint">All debits, largest first</p>
+          <p class="hint">Largest first</p>
           <div class="chart-box tall"><canvas id="catChart" role="img" aria-label="Debits by category"></canvas></div>
         </div>
       </div>
       <div class="grid2">
         <div class="panel">
-          <h3>Cards</h3>
+          <h3>Cards &amp; accounts</h3>
           <div class="table-wrap"><table class="data" id="cardTable"></table></div>
         </div>
         <div class="panel">

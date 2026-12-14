@@ -1,12 +1,11 @@
 import { basename } from 'node:path';
 import { readLines } from './pdfText.js';
-import { categorize } from './categorizer.js';
+import { categorize, categorizeAccount } from './categorizer.js';
+import { parseAccountPdf, parseAccountSheet } from './accounts.js';
+import { readSheets } from './tables.js';
+import { SEP, newStatement, parseDate, toCents } from './util.js';
 
-const SEP = '  |  ';
-const MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, sept: 8, oct: 9, nov: 10, dec: 11 };
-
-// ---------- helpers (money is kept in paise / integer cents to avoid float errors) ----------
-const toCents = (s) => Math.round(parseFloat(s.replace(/,/g, '')) * 100);
+// ---------- helpers ----------
 export const fromCents = (c) => c / 100;
 
 function num(s) {
@@ -19,29 +18,17 @@ function lastNum(s) {
   const ms = s.match(/-?[\d,]+\.\d{2}/g);
   return ms ? toCents(ms[ms.length - 1]) : null;
 }
-function mkDate(y, m, d) {
-  const dt = new Date(Date.UTC(y, m, d));
-  return dt.getUTCMonth() === m ? dt : null;
-}
-/** Parses dd/mm/yyyy, dd-Mon-yyyy, dd Mon yyyy, dd Mon yy. Returns a UTC Date or null. */
-export function parseDate(s) {
-  if (s == null) return null;
-  let m = s.match(/\b(\d{2})\/(\d{2})\/(\d{4})\b/);
-  if (m) return mkDate(+m[3], +m[2] - 1, +m[1]);
-  m = s.match(/\b(\d{2})[- ]([A-Za-z]{3,4})[- ](\d{4}|\d{2})\b/);
-  if (m && MONTHS[m[2].toLowerCase()] !== undefined) {
-    const y = m[3].length === 2 ? 2000 + +m[3] : +m[3];
-    return mkDate(y, MONTHS[m[2].toLowerCase()], +m[1]);
-  }
-  return null;
-}
 const find = (L, pred, start = 0) => { for (let i = Math.max(start, 0); i < L.length; i++) if (pred(L[i])) return i; return -1; };
 const after = (L, i, off = 1) => (i >= 0 && i + off < L.length ? L[i + off] : null);
 const escapeRx = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // ---------- entry point ----------
 export async function parseStatement(path, password) {
+  if (!/\.pdf$/i.test(path)) return parseSpreadsheet(path);
   const lines = await readLines(path, password);
+  const account = parseAccountPdf(lines);
+  if (account) return finishAccount(account, path);
+
   // Detect the bank from everything except the transactions: a merchant can be named after another bank.
   const text = lines.filter((l) => !/^\d{2}\/\d{2}\/\d{4}\s.*\d\.\d{2}\b/.test(l)).join('\n');
   let st;
@@ -61,12 +48,19 @@ export async function parseStatement(path, password) {
   return st;
 }
 
-function newStatement(bank) {
-  return {
-    bank, cardLast: 'XXXX', get card() { return `${this.bank}-${this.cardLast}`; },
-    statementDate: null, period: '', previousBalance: null, totalOutstanding: null,
-    totalDue: null, minDue: null, dueDate: null, creditLimit: null, sourceFile: '', transactions: [],
-  };
+/** Bank account statement in .xls, .xlsx or .csv form. */
+async function parseSpreadsheet(path) {
+  for (const rows of await readSheets(path)) {
+    const st = parseAccountSheet(rows);
+    if (st) return finishAccount(st, path);
+  }
+  throw new Error('Not a bank account statement (no date / description / debit / credit / balance columns found).');
+}
+
+function finishAccount(st, path) {
+  st.sourceFile = path;
+  for (const t of st.transactions) t.category = categorizeAccount(t.description, t.isCredit);
+  return st;
 }
 
 // ---------- IndusInd ----------
@@ -223,7 +217,15 @@ function parseGeneric(L, bank) {
 // ---------- derived values ----------
 export const totalDebits = (st) => st.transactions.filter((t) => !t.isCredit).reduce((a, t) => a + t.amount, 0);
 export const totalCredits = (st) => st.transactions.filter((t) => t.isCredit).reduce((a, t) => a + t.amount, 0);
-/** previous + debits - credits - closing balance, in cents (null when not checkable) */
-export const reconcileDiff = (st) =>
-  st.previousBalance == null || st.totalOutstanding == null ? null
-    : st.previousBalance + totalDebits(st) - totalCredits(st) - st.totalOutstanding;
+/**
+ * Opening balance + transactions - closing balance, in cents (null when not checkable).
+ * Debits raise what is owed on a card and lower what is held in an account.
+ */
+export function reconcileDiff(st) {
+  if (st.previousBalance == null || st.totalOutstanding == null) return null;
+  const all = { transactions: statementTransactions(st) };
+  const net = totalDebits(all) - totalCredits(all);
+  return st.previousBalance + (st.kind === 'account' ? -net : net) - st.totalOutstanding;
+}
+/** Everything printed on the statement, including account transactions already counted from another file. */
+export const statementTransactions = (st) => st.allTransactions ?? st.transactions;

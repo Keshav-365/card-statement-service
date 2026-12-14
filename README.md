@@ -5,6 +5,15 @@ Fastify microservice that takes a folder of credit-card statement PDFs, sorts th
 
 Supported statements: **SBI Card, IndusInd, Kotak** (other banks: best effort, one-line `dd/mm/yyyy … amount [Cr]` layouts).
 
+Bank account (savings / current, debit card) statements are merged into the same workbook:
+
+- **Spreadsheets** (`.xls`, `.xlsx`, `.csv`) of any bank with date, description, debit/credit (or amount + Dr/Cr) and balance columns
+- **PDFs** of **Axis, Kotak and SBI** accounts
+
+The same account as PDF *and* spreadsheet, or with overlapping periods, is counted once. Account files are never moved.
+Transfers between loaded accounts, card bill payments, investments and loans get their own categories and are left out of
+the dashboard's net spend, so card purchases are not counted twice.
+
 ## Run
 
 ```bash
@@ -42,7 +51,7 @@ Chart.js is served from `node_modules`, so the UI works without internet.
 | GET  | `/api/health` | `{ "status": "ok" }` |
 | GET  | `/api/browse?path=<dir>` | Sub-folders and PDF count of `<dir>`; no `path` → drives (Windows). |
 | POST | `/api/process` | Organize + build Excel (body below). Returns JSON; with `?stream=1` returns NDJSON lines `{type: progress|log|result|error}`. |
-| GET  | `/api/data?folder=<dir>[&refresh=1]` | Statements + transactions for the UI. Uses the last result, or reads the folder without moving anything. |
+| GET  | `/api/data?folder=<dir>[&accountFolder=<dir>][&refresh=1]` | Statements + transactions for the UI. Uses the last result, or reads the folder without moving anything. |
 | GET  | `/api/excel?folder=<dir>` | Download the workbook created for `<dir>`. |
 | POST | `/api/unlock` | Body: raw PDF (`Content-Type: application/pdf`), password in the `X-Pdf-Password` header (URI-encoded). Returns the PDF without its password or JavaScript (`?scripts=keep` keeps the scripts); headers `X-Was-Encrypted`, `X-Scripts-Removed`. With `?saveTo=<dir>&name=<file.pdf>[&overwrite=1]` it writes the file there and returns `{path, wasEncrypted, scriptsRemoved}` (409 if the file exists). 401 for a missing or wrong password. |
 
@@ -51,6 +60,7 @@ Chart.js is served from `node_modules`, so the UI works without internet.
 ```json
 {
   "folder": "D:\\Accounting\\CrediteCard2024_20",
+  "accountFolder": "D:\\Account 2026-2027", // optional: bank account statements, merged into the same Excel
   "moveFiles": true,          // false = only build the Excel, don't move PDFs
   "financialYear": false,     // true = FY2024-25 folders (Apr–Mar) instead of 2024, 2025
   "password": "optional PDF password"
@@ -76,6 +86,8 @@ Re-running on the same folder is safe: PDFs already in place are not moved again
 src/server.js      Fastify app + routes
 src/processor.js   scan → parse → move → de-duplicate → Excel
 src/parsers.js     bank-specific statement parsers (IndusInd, SBI, Kotak/generic)
+src/accounts.js    bank account statements: parsing, PDF/spreadsheet merging, own transfers
+src/tables.js      .xls / .xlsx / .csv -> rows (xls.js reads the legacy .xls format)
 src/pdfText.js     PDF → visual text lines (pdfjs-dist)
 src/categorizer.js keyword-based spend categories
 src/excel.js       workbook writer (exceljs)
